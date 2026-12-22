@@ -1,0 +1,150 @@
+import { FINAL, confirmations, isFinal } from "./chain.ts";
+import type { Copy } from "./copy.ts";
+import { BLOCK_WIDTH, type Game } from "./game.ts";
+import { GAP, HEIGHT, type Body } from "./physics.ts";
+
+const FONT = `"Archivo Variable", "PingFang SC", "Microsoft YaHei", sans-serif`;
+type Rgb = [number, number, number];
+const PAPER: Rgb = [244, 247, 245];
+const MID: Rgb = [126, 178, 168];
+const DEEP: Rgb = [5, 56, 50];
+const INK = "#12211f";
+const ORANGE: Rgb = [255, 138, 87];
+const YOURS = "#ffe27a";
+
+const mix = (a: Rgb, b: Rgb, t: number): Rgb => a.map((v, i) => v + (b[i]! - v) * t) as Rgb;
+const css = (c: Rgb) => `rgb(${c.map(Math.round).join(" ")})`;
+const clamp = (v: number) => Math.min(1, Math.max(0, v));
+
+/** Blocks start out as light as paper, and set like concrete as others pile up on them. */
+function tone(depth: number, final: boolean): Rgb {
+  const t = final ? 1 : clamp((depth - 1) / (FINAL - 1)) * 0.86;
+  return t < 0.5 ? mix(PAPER, MID, t * 2) : mix(MID, DEEP, t * 2 - 1);
+}
+
+export function draw(ctx: CanvasRenderingContext2D, game: Game, copy: Copy, hovered: Body | null) {
+  const { world, chain } = game;
+  const held = world.grab?.body ?? null;
+  const heldIndex = held ? world.chain.indexOf(held) : -1;
+
+  for (const strand of world.loose) {
+    strand.forEach((body, i) => {
+      if (i) link(ctx, strand[i - 1]!.bottom, body.top, 4, css(PAPER));
+    });
+    for (const body of strand) block(ctx, body, "", PAPER, INK);
+  }
+
+  world.chain.forEach((body, i) => {
+    const depth = confirmations(chain, body.id);
+    const final = isFinal(chain, body.id);
+    const from = i ? world.chain[i - 1]!.bottom : world.anchor;
+    const strain = i <= heldIndex && !final ? clamp(body.tension / body.strength) : 0;
+    const colour = final ? DEEP : mix(PAPER, DEEP, clamp((depth - 1) / FINAL) * 0.75);
+    // Under strain a link gets thinner and turns orange.
+    const width = (final ? 11 : 3.5 + depth) * (1 - strain * 0.35);
+    link(ctx, from, body.top, width, css(mix(colour, ORANGE, clamp(strain * 1.4 - 0.2))));
+  });
+
+  world.chain.forEach((body) => {
+    const depth = confirmations(chain, body.id);
+    const height = chain.blocks.find((b) => b.id === body.id)?.height;
+    const fill = tone(depth, isFinal(chain, body.id));
+    const dark = fill[0] + fill[1] + fill[2] < 330;
+    block(ctx, body, height ? height.toLocaleString("en-US") : "", fill, dark ? "#d9e6e2" : INK);
+  });
+
+  for (const payment of [...chain.blocks.flatMap((b) => b.payments), ...chain.waiting]) {
+    const c = game.coins.get(payment.id);
+    if (c) coin(ctx, c.x, c.y, payment.amount, payment.yours);
+  }
+
+  ctx.fillStyle = "#cfe3de";
+  ctx.font = `500 15px ${FONT}`;
+  ctx.textAlign = "center";
+  if (chain.waiting.length && world.end.x + 40 < game.pool.x) ctx.fillText(copy.waiting, game.pool.x, game.pool.y + 44);
+
+  const named = held ?? hovered;
+  if (named && world.chain.includes(named)) label(ctx, game, copy, named, held === named);
+}
+
+function link(ctx: CanvasRenderingContext2D, a: { x: number; y: number }, b: { x: number; y: number }, width: number, colour: string) {
+  const length = Math.hypot(b.x - a.x, b.y - a.y);
+  const reach = 11; // the ring goes through a hole just inside each block
+  ctx.save();
+  ctx.translate(a.x, a.y);
+  ctx.rotate(Math.atan2(b.y - a.y, b.x - a.x));
+  ctx.beginPath();
+  const half = 9 * clamp(1 - (length - GAP) / 160) + 1;
+  ctx.roundRect(-reach, -half, length + reach * 2, half * 2, half);
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = width;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function block(ctx: CanvasRenderingContext2D, body: Body, name: string, fill: Rgb, ink: string) {
+  const { top, bottom } = body;
+  ctx.save();
+  ctx.translate((top.x + bottom.x) / 2, (top.y + bottom.y) / 2);
+  ctx.rotate(Math.atan2(bottom.y - top.y, bottom.x - top.x) - Math.PI / 2);
+
+  ctx.fillStyle = "rgb(3 40 36 / 0.28)";
+  ctx.beginPath();
+  ctx.roundRect(-BLOCK_WIDTH / 2 + 4, -HEIGHT / 2 + 6, BLOCK_WIDTH, HEIGHT, 9);
+  ctx.fill();
+
+  // Two holes for the links. Filling with "evenodd" leaves them open, so the ring shows through.
+  ctx.fillStyle = css(fill);
+  ctx.beginPath();
+  ctx.roundRect(-BLOCK_WIDTH / 2, -HEIGHT / 2, BLOCK_WIDTH, HEIGHT, 9);
+  for (const y of [-HEIGHT / 2 + 9, HEIGHT / 2 - 9]) {
+    ctx.moveTo(8, y);
+    ctx.roundRect(-8, y - 4.5, 16, 9, 4.5);
+  }
+  ctx.fill("evenodd");
+
+  ctx.fillStyle = ink;
+  ctx.font = `750 27px ${FONT}`;
+  ctx.fontStretch = "condensed";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(name, -BLOCK_WIDTH / 2 + 14, 2);
+  ctx.restore();
+}
+
+function coin(ctx: CanvasRenderingContext2D, x: number, y: number, amount: number, yours: boolean) {
+  ctx.beginPath();
+  ctx.arc(x, y, 15, 0, Math.PI * 2);
+  ctx.fillStyle = yours ? YOURS : css(ORANGE);
+  ctx.fill();
+  if (yours) {
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#2b1007";
+  ctx.font = `700 15px ${FONT}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`$${amount}`, x, y + 1);
+}
+
+function label(ctx: CanvasRenderingContext2D, game: Game, copy: Copy, body: Body, held: boolean) {
+  const { confirmations: depth, final, amount } = game.strain(body);
+  const x = Math.min(body.top.x, body.bottom.x) - BLOCK_WIDTH / 2 - 18;
+  const y = (body.top.y + body.bottom.y) / 2;
+  const roomy = x > 150;
+  const at = roomy ? { x, y } : { x: game.world.end.x, y: Math.max(26, body.top.y - 44) };
+  ctx.textAlign = roomy ? "right" : "center";
+  ctx.textBaseline = "middle";
+  ctx.font = `650 17px ${FONT}`;
+  ctx.fillStyle = "#f4f7f5";
+  ctx.fillText(final ? copy.final : copy.confirmations(depth), at.x, at.y - (held && !final ? 9 : 0));
+  if (!held || final) return;
+  const width = 92;
+  const left = roomy ? at.x - width : at.x - width / 2;
+  ctx.fillStyle = "rgb(3 40 36 / 0.45)";
+  ctx.fillRect(left, at.y + 9, width, 6);
+  ctx.fillStyle = css(ORANGE);
+  ctx.fillRect(left, at.y + 9, width * clamp(amount), 6);
+}
