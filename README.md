@@ -16,6 +16,8 @@ away. That's a reorg, and it's why shops wait for confirmations.
 
 - The newest block comes off with a light tug. Every confirmation makes the link above it stronger, and the seventh
   makes it final. That number is made up for this page. Each real chain has its own rule.
+- "Start a fork" shows the race itself. Two branches grow side by side, and either can win. The longer one is the chain.
+  The other can still catch up, until it is two blocks behind and falls.
 - Payments from the lost blocks go back to waiting, and the winning branch picks them up again.
 - The shop keeps two ledgers. One adds every payment it sees, so it counts some of them twice. The other adds up the
   blocks that are still there, and is right again by itself.
@@ -42,7 +44,7 @@ strength, so nothing about the break is scripted. Twelve small steps per frame k
 
 **Touch.** A finger on a block pulls the block. A finger anywhere else scrolls the page.
 
-**Without a mouse.** "Break it for me" does the same as pulling, and each break is read out by screen readers. If your
+**Without a mouse.** "Break it for me" does the same as pulling. Screen readers read out every break, and how each race starts and ends. If your
 system asks for less motion, the chain stops swaying.
 
 ## Run it

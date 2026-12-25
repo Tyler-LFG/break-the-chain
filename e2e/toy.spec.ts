@@ -37,7 +37,7 @@ test("pulling a block off makes one ledger wrong, and it stays wrong", async ({ 
   expect(await dollars(page, "counted")).toBe(before);
 
   await pull(page, await blockAt(page, 2), 300);
-  await expect(page.getByText("The most you've pulled off at once is 2 blocks.")).toBeVisible();
+  await expect(page.getByText("The most the chain has lost at once is 2 blocks.")).toBeVisible();
   expect(await dollars(page, "balance")).toBeLessThan(before);
   expect(await dollars(page, "counted")).toBe(before);
 
@@ -78,6 +78,32 @@ test("everything works from the keyboard, and is announced", async ({ page }) =>
   await expect(send).toBeEnabled();
 });
 
+test("a fork can be started, followed and announced without seeing the canvas", async ({ page }) => {
+  await open(page);
+  const start = page.getByRole("button", { name: "Start a fork" });
+  await start.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("status")).toHaveText("Someone else found a block at the same height. Two branches are competing now.");
+  await expect(page.getByText("Two branches, equally long.")).toBeVisible();
+  await expect(start).toBeDisabled();
+
+  await page.clock.runFor(60_000);
+  await expect(page.getByRole("status")).toHaveText("The shorter branch fell too far behind and was thrown away.");
+  await expect(page.getByText("Two branches, equally long.")).toBeHidden();
+  await expect(start).toBeEnabled();
+});
+
+test("pulling the other branch doesn't touch the ledgers", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Start a fork" }).click();
+  await page.clock.runFor(1000);
+  const before = [await dollars(page, "balance"), await dollars(page, "counted")];
+  const block = await blockAt(page, 1);
+  await pull(page, { x: block.x + 103, y: block.y }, 200);
+  await expect(page.getByRole("status")).toHaveText("1 block came off the other branch. Nothing changes for the shop.");
+  expect([await dollars(page, "balance"), await dollars(page, "counted")]).toEqual(before);
+});
+
 test("speaks Chinese", async ({ page }) => {
   await open(page, "/?lang=zh");
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
@@ -106,8 +132,13 @@ test.describe("on a phone", () => {
 
     const block = await blockAt(page, 1);
     await swipe(block.x, block.y, 260);
-    await expect(page.getByText(/The most you've pulled off at once is \d/)).toBeAttached();
+    await expect(page.getByText(/The most the chain has lost at once is \d/)).toBeAttached();
     expect(await page.evaluate(() => scrollY)).toBe(0);
+
+    await page.getByRole("button", { name: "Start a fork" }).tap();
+    await expect(page.getByText("Two branches, equally long.")).toBeAttached();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await page.evaluate(() => scrollTo(0, 0));
 
     await swipe(30, 400, -250);
     await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(100);

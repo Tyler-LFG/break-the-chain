@@ -65,7 +65,7 @@ button.link:hover:not(:disabled) { background: none; color: var(--paper); }
   :lang(zh-CN) h1 { font-size: 17vw; }
   :lang(zh-CN) h1 span { display: inline; }
   .panel { width: auto; }
-  .note { min-height: 0; }
+  .note { min-height: 5em; }
   .story { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 26rem) {

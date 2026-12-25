@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { FINAL } from "../src/chain.ts";
-import { Game } from "../src/game.ts";
+import { BLOCK_WIDTH, Game } from "../src/game.ts";
 
 function start(seed = 5) {
   const game = new Game(() => (seed = (seed * 48271) % 2147483647) / 2147483647);
@@ -114,7 +114,7 @@ describe("two branches", () => {
       run(60);
       expect(game.world.rival).toEqual([]);
       expect(game.world.loose).toEqual([]);
-      if (game.view.breaks) takeovers++;
+      if (game.view.deepest) takeovers++;
     }
     expect(takeovers).toBeGreaterThan(0);
     expect(takeovers).toBeLessThan(20);
@@ -128,7 +128,7 @@ describe("two branches", () => {
     game.breakOff(1);
     expect(game.chain.blocks.at(-1)).toEqual(other);
     expect(game.chain.blocks.at(-1)!.height).toBe(height);
-    expect(game.view.lastBreak).toBe(1);
+    expect(game.view.news).toMatchObject({ what: "pulled", blocks: 1, next: "other" });
     // Nothing is missing, so the next block takes its usual time.
     run(2);
     expect(game.chain.blocks.at(-1)!.height).toBe(height);
@@ -145,6 +145,62 @@ describe("two branches", () => {
     expect(game.chain.blocks.at(-1)!.height).toBe(height);
   });
 
+  test("the page is told how the race stands, and how it ended", () => {
+    const seen = new Set<string>();
+    for (let seed = 1; seed <= 12; seed++) {
+      const { game, run } = start(seed);
+      expect(game.view).toMatchObject({ lead: null, canFork: true, news: null });
+      game.fork();
+      expect(game.view).toMatchObject({ lead: 0, canFork: false, news: { id: 1, what: "forked" } });
+      for (let i = 0; i < 600 && game.view.lead !== null; i++) {
+        const { news, deepest } = game.view;
+        run(0.1);
+        expect([null, 0, 1]).toContain(game.view.lead);
+        if (game.view.news === news) continue;
+        expect(game.view.news!.id).toBe(news!.id + 1);
+        seen.add(game.view.news!.what);
+        if (game.view.news!.what === "overtaken") expect(game.view.deepest).toBe(Math.max(deepest, game.view.news!.blocks));
+      }
+      expect(game.view).toMatchObject({ lead: null, canFork: true, news: { what: "ended" } });
+    }
+    expect([...seen].sort()).toEqual(["ended", "overtaken"]);
+  });
+
+  test("a pull says what comes next", () => {
+    const { game } = start();
+    game.breakOff(2);
+    expect(game.view.news).toMatchObject({ what: "pulled", blocks: 2, next: "longer" });
+
+    const race = start(3);
+    race.game.fork();
+    for (let i = 0; i < 600 && race.game.chain.blocks.at(-2)!.height < race.game.chain.rival[0]!.height; i++) race.run(0.1);
+    expect(race.game.view.lead).toBe(1);
+    race.game.breakOff(1);
+    expect(race.game.view).toMatchObject({ lead: 0, news: { what: "pulled", blocks: 1, next: "race" } });
+  });
+
+  test("there is nothing to fork when only final blocks are left", () => {
+    const { game, run } = start();
+    game.breakOff(FINAL);
+    expect(game.view.canFork).toBe(false);
+    game.fork();
+    expect(game.chain.rival).toEqual([]);
+    run(1.5);
+    expect(game.view.canFork).toBe(true);
+  });
+
+  test("both branches fit next to each other on a narrow screen", () => {
+    const { game, run } = start();
+    game.layout(460, 590);
+    game.world.sway = false;
+    game.fork();
+    run(1.5);
+    const xs = [game.world.chain, game.world.rival].map((b) => b.at(-1)!.bottom.x).sort((a, b) => a - b);
+    expect(xs[0]! - BLOCK_WIDTH / 2).toBeGreaterThan(0);
+    expect(xs[1]! - xs[0]!).toBeGreaterThan(BLOCK_WIDTH);
+    expect(xs[1]! + BLOCK_WIDTH / 2).toBeLessThan(460);
+  });
+
   test("pulling off the other branch costs the shop nothing", () => {
     const { game } = start();
     game.fork();
@@ -153,6 +209,6 @@ describe("two branches", () => {
     game.world.cut(body);
     game.world.onSnap([body]);
     expect(game.chain.rival).toEqual([]);
-    expect(game.view).toMatchObject({ balance, counted, breaks: 0, deepest: 0 });
+    expect(game.view).toMatchObject({ balance, counted, deepest: 0, lead: null, canFork: true, news: { what: "pulledOther", blocks: 1 } });
   });
 });

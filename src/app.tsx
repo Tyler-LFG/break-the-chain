@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { copies, type Lang } from "./copy.ts";
-import { Game } from "./game.ts";
+import { copies, type Copy, type Lang } from "./copy.ts";
+import { Game, type News } from "./game.ts";
 import { enable, play } from "./sound.ts";
 import { Stage } from "./stage.tsx";
 
@@ -10,6 +10,12 @@ const firstLang = (): Lang => {
   const asked = new URLSearchParams(location.search).get("lang") ?? navigator.language;
   return asked.startsWith("zh") ? "zh" : "en";
 };
+
+const tell = ({ what, blocks, next }: News, { news }: Copy, gap: string) =>
+  what === "pulled" ? news.pulled(blocks) + gap + news.next[next]
+  : what === "pulledOther" ? news.pulledOther(blocks)
+  : what === "overtaken" ? news.overtaken(blocks)
+  : news[what];
 
 export function App() {
   const [game] = useState(() => new Game());
@@ -51,7 +57,11 @@ export function App() {
                 <dd className="verdict">{copy.right}</dd>
               </div>
             </dl>
-            <p className="note">{view.deepest ? copy.broke(view.deepest) : copy.noBreak}</p>
+            <p className="note">
+              {view.lead !== null ? (view.lead ? copy.race.ahead : copy.race.tie)
+                : view.deepest ? copy.broke(view.deepest)
+                : copy.noBreak}
+            </p>
           </section>
 
           <div className="buttons">
@@ -63,6 +73,7 @@ export function App() {
               {copy.send}
             </button>
             <button onClick={() => game.breakOff(1 + Math.floor(Math.random() * 3))}>{copy.breakIt}</button>
+            <button onClick={() => game.fork()} disabled={!view.canFork}>{copy.fork}</button>
           </div>
           <p className="yours">
             {view.yours.state === "mined" ? copy.yours.mined(view.yours.confirmations)
@@ -83,7 +94,10 @@ export function App() {
               {copy.other}
             </button>
           </p>
-          <p className="unseen" role="status" key={view.breaks}>{view.breaks ? copy.announce(view.lastBreak) : ""}</p>
+          {/* The region itself has to stay in the page. Screen readers announce what appears inside it. */}
+          <p className="unseen" role="status">
+            {view.news && <span key={view.news.id}>{tell(view.news, copy, lang === "en" ? " " : "")}</span>}
+          </p>
         </div>
       </main>
 

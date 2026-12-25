@@ -23,6 +23,20 @@ const HEARD = 0.6;
 export type Coin = { x: number; y: number; vx: number; vy: number; free: number; docked: boolean };
 export type Sound = "attach" | "snap" | "coin";
 
+/** The last thing that happened to the blocks, for people who can't see it. */
+export type News = {
+  /** Counts up, so that the same thing happening twice is still announced twice. */
+  id: number;
+  /**
+   * `pulled` and `pulledOther` were done by hand, on the chain or on the second branch. `overtaken` means that the
+   * second branch got longer by itself, and `ended` that it was thrown away.
+   */
+  what: "pulled" | "pulledOther" | "forked" | "overtaken" | "ended";
+  blocks: number;
+  /** What replaces the blocks that were pulled off the chain. */
+  next: "longer" | "other" | "race";
+};
+
 /** What the page around the canvas needs to know. A new object only when something changed. */
 export type View = {
   balance: number;
@@ -30,9 +44,10 @@ export type View = {
   /** Most blocks the chain has lost at once. */
   deepest: number;
   yours: { state: "none" | "waiting" | "mined" | "final"; confirmations: number };
-  /** Counts up with every break, so that a repeat of the same break is still announced. */
-  breaks: number;
-  lastBreak: number;
+  /** How many blocks the chain is ahead of the second branch, or null when there is no second branch. */
+  lead: number | null;
+  canFork: boolean;
+  news: News | null;
 };
 
 /** Ties the chain, the physics and the clock together. Knows nothing about React or the canvas. */
@@ -45,10 +60,13 @@ export class Game {
     counted: 0,
     deepest: 0,
     yours: { state: "none", confirmations: 0 },
-    breaks: 0,
-    lastBreak: 0,
+    lead: null,
+    canFork: true,
+    news: null,
   };
   pool = { x: 0, y: 0 };
+  /** Space for words on either side, measured from the middle of the chain. */
+  room = { left: 0, right: 0 };
   onSound: (sound: Sound) => void = () => {};
   #listeners = new Set<() => void>();
   #poolY = 0;
@@ -79,6 +97,9 @@ export class Game {
     this.world.place(x, y, height);
     this.world.spread = Math.min(103, (width - BLOCK_WIDTH) / 2 - 4);
     this.pool = wide ? { x: x + BLOCK_WIDTH / 2 + 95, y: y + 40 } : { x: width / 2, y: height - 38 };
+    // On a wide screen the panel is on the left. These are its measurements from the style sheet.
+    const panel = Math.min(56, width * 0.035) + Math.min(432, width * 0.4);
+    this.room = { left: x - (wide ? panel : 8), right: width - x - 8 };
     this.#poolY = this.pool.y;
     this.#wide = wide;
     if (first) {
@@ -211,11 +232,11 @@ export class Game {
     }
     this.#sinceBlock = 0;
     this.onSound("snap");
-    this.#become(next);
+    this.#become(next, true);
   }
 
   /** Moves on to the next state of the chain, and makes the blocks and coins on screen follow. */
-  #become(next: Chain) {
+  #become(next: Chain, byHand = false) {
     const before = this.chain;
     this.chain = next;
     if (this.world.rival.some((b) => b.id === next.blocks.at(-1)!.id)) this.world.swap();
@@ -235,11 +256,19 @@ export class Game {
     // Blocks below the first one were dropped for being old, not lost.
     const has = new Set(next.blocks.map((b) => b.id));
     const lost = before.blocks.filter((b) => b.height >= next.blocks[0]!.height && !has.has(b.id)).length;
-    if (lost) {
-      const { deepest, breaks } = this.view;
-      this.view = { ...this.view, deepest: Math.max(deepest, lost), breaks: breaks + 1, lastBreak: lost };
-    }
+    if (lost) this.view = { ...this.view, deepest: Math.max(this.view.deepest, lost) };
+    const tookOver = before.rival.some((b) => b.id === next.blocks.at(-1)!.id);
+    const after = tookOver ? "other" : next.rival.length ? "race" : "longer";
+    if (byHand && lost) this.#tell("pulled", lost, after);
+    else if (byHand) this.#tell("pulledOther", before.rival.length - next.rival.length);
+    else if (lost) this.#tell("overtaken", lost);
+    else if (next.rival.length && !before.rival.length) this.#tell("forked");
+    else if (before.rival.length && !next.rival.length) this.#tell("ended", before.rival.length);
     this.#publish();
+  }
+
+  #tell(what: News["what"], blocks = 0, next: News["next"] = "longer") {
+    this.view = { ...this.view, news: { id: (this.view.news?.id ?? 0) + 1, what, blocks, next } };
   }
 
   #relink() {
@@ -314,8 +343,12 @@ export class Game {
       : this.chain.waiting.some((p) => p.id === id) ? "waiting"
       : !block || isFinal(this.chain, block.id) ? "final"
       : "mined";
+    const { blocks, rival } = this.chain;
+    const newest = blocks.at(-1)!;
     this.view = {
       ...this.view,
+      lead: rival.length ? newest.height - rival.at(-1)!.height : null,
+      canFork: !rival.length && !isFinal(this.chain, newest.id),
       balance: balance(this.chain),
       counted: this.chain.counted,
       yours: { state, confirmations: block ? confirmations(this.chain, block.id) : 0 },

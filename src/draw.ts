@@ -14,6 +14,8 @@ const ORANGE: Rgb = [255, 138, 87];
 const YOURS = "#ffe27a";
 /** How much the second branch fades into the background. */
 const FADE = 0.45;
+/** Width of the bar that shows how close a link is to breaking. */
+const BAR = 92;
 
 const mix = (a: Rgb, b: Rgb, t: number): Rgb => a.map((v, i) => v + (b[i]! - v) * t) as Rgb;
 const css = (c: Rgb) => `rgb(${c.map(Math.round).join(" ")})`;
@@ -155,21 +157,38 @@ function outline(ctx: CanvasRenderingContext2D, at: { x: number; y: number }, am
 }
 
 function label(ctx: CanvasRenderingContext2D, game: Game, copy: Copy, body: Body, held: boolean) {
+  const { world } = game;
   const { confirmations: depth, final, amount } = game.strain(body);
-  const x = Math.min(body.top.x, body.bottom.x) - BLOCK_WIDTH / 2 - 18;
-  const y = (body.top.y + body.bottom.y) / 2;
-  const roomy = x > 150;
-  const at = roomy ? { x, y } : { x: game.world.end.x, y: Math.max(26, body.top.y - 44) };
-  ctx.textAlign = roomy ? "right" : "center";
-  ctx.textBaseline = "middle";
+  const onRival = world.rival.includes(body);
+  const words = onRival ? copy.notCounted : final ? copy.final : copy.confirmations(depth);
+  const bar = held && !final;
   ctx.font = `650 17px ${FONT}`;
+  const width = Math.max(ctx.measureText(words).width, bar ? BAR : 0);
+
+  // Next to the block, on the side where the other branch isn't. Above it if the screen is too narrow for that.
+  const forked = onRival || (world.parent !== null && world.chain.indexOf(body) > world.chain.indexOf(world.parent));
+  const right = forked && (onRival ? world.side : -world.side) > 0;
+  const x = right
+    ? Math.max(body.top.x, body.bottom.x) + BLOCK_WIDTH / 2 + 18
+    : Math.min(body.top.x, body.bottom.x) - BLOCK_WIDTH / 2 - 18;
+  const roomy = (!forked && x > 150) || (right ? x + width < world.end.x + game.room.right : x - width > world.end.x - game.room.left);
+  const above = { x: forked ? body.top.x : world.end.x, y: Math.max(26, body.top.y - 44) };
+  const at = roomy ? { x, y: (body.top.y + body.bottom.y) / 2 } : above;
+  ctx.textAlign = !roomy ? "center" : right ? "left" : "right";
+  ctx.textBaseline = "middle";
+  if (!roomy) {
+    // Here the words lie on top of another block, so they need a background of their own.
+    ctx.fillStyle = css(DEEP);
+    ctx.beginPath();
+    ctx.roundRect(at.x - width / 2 - 10, at.y - (bar ? 23 : 15), width + 20, bar ? 45 : 30, 6);
+    ctx.fill();
+  }
   ctx.fillStyle = "#f4f7f5";
-  ctx.fillText(final ? copy.final : copy.confirmations(depth), at.x, at.y - (held && !final ? 9 : 0));
-  if (!held || final) return;
-  const width = 92;
-  const left = roomy ? at.x - width : at.x - width / 2;
+  ctx.fillText(words, at.x, at.y - (bar ? 9 : 0));
+  if (!bar) return;
+  const left = !roomy ? at.x - BAR / 2 : right ? at.x : at.x - BAR;
   ctx.fillStyle = "rgb(3 40 36 / 0.45)";
-  ctx.fillRect(left, at.y + 9, width, 6);
+  ctx.fillRect(left, at.y + 9, BAR, 6);
   ctx.fillStyle = css(ORANGE);
-  ctx.fillRect(left, at.y + 9, width * clamp(amount), 6);
+  ctx.fillRect(left, at.y + 9, BAR * clamp(amount), 6);
 }

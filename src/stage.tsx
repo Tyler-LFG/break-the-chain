@@ -4,6 +4,9 @@ import { draw } from "./draw.ts";
 import type { Game } from "./game.ts";
 import type { Body } from "./physics.ts";
 
+/** Two branches need this much room. Narrower screens show everything a little smaller. */
+const ROOM = 460;
+
 /** The canvas: it feeds pointer movements and time to the game, and draws the result. */
 export function Stage({ game, copy }: { game: Game; copy: Copy }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -14,6 +17,7 @@ export function Stage({ game, copy }: { game: Game; copy: Copy }) {
     const canvas = ref.current!;
     const ctx = canvas.getContext("2d")!;
     let frame = 0;
+    let zoom = 1;
     let last = performance.now();
     let hovered: Body | null = null;
 
@@ -27,15 +31,16 @@ export function Stage({ game, copy }: { game: Game; copy: Copy }) {
       const scale = Math.min(devicePixelRatio, 2);
       canvas.width = w * scale;
       canvas.height = h * scale;
-      ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      game.layout(w, h);
+      zoom = Math.min(1, w / ROOM);
+      ctx.setTransform(scale * zoom, 0, 0, scale * zoom, 0, 0);
+      game.layout(w / zoom, h / zoom);
     });
     resize.observe(canvas);
 
     const paint = (now: number) => {
       game.advance((now - last) / 1000);
       last = now;
-      ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+      ctx.clearRect(0, 0, canvas.clientWidth / zoom, canvas.clientHeight / zoom);
       if (hovered && ![...game.world.chain, ...game.world.rival].includes(hovered)) hovered = null;
       draw(ctx, game, words.current, hovered);
       frame = requestAnimationFrame(paint);
@@ -44,7 +49,7 @@ export function Stage({ game, copy }: { game: Game; copy: Copy }) {
 
     const at = (e: PointerEvent) => {
       const box = canvas.getBoundingClientRect();
-      return { x: e.clientX - box.left, y: e.clientY - box.top };
+      return { x: (e.clientX - box.left) / zoom, y: (e.clientY - box.top) / zoom };
     };
     const down = (e: PointerEvent) => {
       const { x, y } = at(e);
