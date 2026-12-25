@@ -7,7 +7,7 @@ that was in it.
 
 **[Play with it](https://tyler-lfg.github.io/break-the-chain/)** (works with a mouse, a finger or a keyboard)
 
-![Blocks hang from the top of the page like an iron chain. A hand pulls three of them off, their payments spill out, and new blocks pick the payments up again.](docs/play-en.webp)
+![Blocks hang from the top of the page like an iron chain. A hand pulls three of them off, their payments spill out, and new blocks pick the payments up again. Then the chain forks: two branches hang side by side, the second one overtakes the first, and the first one falls.](docs/play-en.webp)
 
 ## What it shows
 
