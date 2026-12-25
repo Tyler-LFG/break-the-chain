@@ -1,6 +1,6 @@
-import { FINAL, confirmations, isFinal } from "./chain.ts";
+import { FINAL, isFinal } from "./chain.ts";
 import type { Copy } from "./copy.ts";
-import { BLOCK_WIDTH, type Game } from "./game.ts";
+import { BLOCK_WIDTH, coinPlace, type Game } from "./game.ts";
 import { GAP, HEIGHT, type Body } from "./physics.ts";
 
 const FONT = `"Archivo Variable", "PingFang SC", "Microsoft YaHei", sans-serif`;
@@ -8,9 +8,12 @@ type Rgb = [number, number, number];
 const PAPER: Rgb = [244, 247, 245];
 const MID: Rgb = [126, 178, 168];
 const DEEP: Rgb = [5, 56, 50];
+const STAGE: Rgb = [11, 110, 99];
 const INK = "#12211f";
 const ORANGE: Rgb = [255, 138, 87];
 const YOURS = "#ffe27a";
+/** How much the second branch fades into the background. */
+const FADE = 0.45;
 
 const mix = (a: Rgb, b: Rgb, t: number): Rgb => a.map((v, i) => v + (b[i]! - v) * t) as Rgb;
 const css = (c: Rgb) => `rgb(${c.map(Math.round).join(" ")})`;
@@ -25,7 +28,8 @@ function tone(depth: number, final: boolean): Rgb {
 export function draw(ctx: CanvasRenderingContext2D, game: Game, copy: Copy, hovered: Body | null) {
   const { world, chain } = game;
   const held = world.grab?.body ?? null;
-  const heldIndex = held ? world.chain.indexOf(held) : -1;
+  const attached = [...world.rival, ...world.chain];
+  const pulled = new Set(held && attached.includes(held) ? world.above(held) : []);
 
   for (const strand of world.loose) {
     strand.forEach((body, i) => {
@@ -34,24 +38,32 @@ export function draw(ctx: CanvasRenderingContext2D, game: Game, copy: Copy, hove
     for (const body of strand) block(ctx, body, "", PAPER, INK);
   }
 
-  world.chain.forEach((body, i) => {
-    const depth = confirmations(chain, body.id);
+  const above = (body: Body) => {
+    const branch = world.rival.includes(body) ? world.rival : world.chain;
+    return (branch[branch.indexOf(body) - 1] ?? (branch === world.rival ? world.parent : null))?.bottom ?? world.anchor;
+  };
+  for (const body of attached) {
+    const depth = game.depth(body);
     const final = isFinal(chain, body.id);
-    const from = i ? world.chain[i - 1]!.bottom : world.anchor;
-    const strain = i <= heldIndex && !final ? clamp(body.tension / body.strength) : 0;
+    const strain = pulled.has(body) && !final ? clamp(body.tension / body.strength) : 0;
     const colour = final ? DEEP : mix(PAPER, DEEP, clamp((depth - 1) / FINAL) * 0.75);
     // Under strain a link gets thinner and turns orange.
     const width = (final ? 11 : 3.5 + depth) * (1 - strain * 0.35);
-    link(ctx, from, body.top, width, css(mix(colour, ORANGE, clamp(strain * 1.4 - 0.2))));
-  });
+    const shown = world.rival.includes(body) ? mix(colour, STAGE, FADE) : colour;
+    link(ctx, above(body), body.top, width, css(mix(shown, ORANGE, clamp(strain * 1.4 - 0.2))));
+  }
 
-  world.chain.forEach((body) => {
-    const depth = confirmations(chain, body.id);
-    const height = chain.blocks.find((b) => b.id === body.id)?.height;
-    const fill = tone(depth, isFinal(chain, body.id));
+  for (const body of attached) {
+    const onRival = world.rival.includes(body);
+    const found = (onRival ? chain.rival : chain.blocks).find((b) => b.id === body.id);
+    const height = found?.height;
+    const solid = tone(game.depth(body), isFinal(chain, body.id));
+    const fill = onRival ? mix(solid, STAGE, FADE) : solid;
     const dark = fill[0] + fill[1] + fill[2] < 330;
     block(ctx, body, height ? height.toLocaleString("en-US") : "", fill, dark ? "#d9e6e2" : INK);
-  });
+    // The same payments are on the chain or waiting, and only count there. Here they are outlines.
+    if (onRival) found?.payments.forEach((p, i) => outline(ctx, coinPlace(body, i, found.payments.length), p.amount));
+  }
 
   for (const payment of [...chain.blocks.flatMap((b) => b.payments), ...chain.waiting]) {
     const c = game.coins.get(payment.id);
@@ -64,7 +76,7 @@ export function draw(ctx: CanvasRenderingContext2D, game: Game, copy: Copy, hove
   if (chain.waiting.length && world.end.x + 40 < game.pool.x) ctx.fillText(copy.waiting, game.pool.x, game.pool.y + 44);
 
   const named = held ?? hovered;
-  if (named && world.chain.includes(named)) label(ctx, game, copy, named, held === named);
+  if (named && attached.includes(named)) label(ctx, game, copy, named, held === named);
 }
 
 function link(ctx: CanvasRenderingContext2D, a: { x: number; y: number }, b: { x: number; y: number }, width: number, colour: string) {
@@ -127,6 +139,19 @@ function coin(ctx: CanvasRenderingContext2D, x: number, y: number, amount: numbe
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(`$${amount}`, x, y + 1);
+}
+
+function outline(ctx: CanvasRenderingContext2D, at: { x: number; y: number }, amount: number) {
+  ctx.beginPath();
+  ctx.arc(at.x, at.y, 14, 0, Math.PI * 2);
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = INK;
+  ctx.font = `600 15px ${FONT}`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`$${amount}`, at.x, at.y + 1);
 }
 
 function label(ctx: CanvasRenderingContext2D, game: Game, copy: Copy, body: Body, held: boolean) {

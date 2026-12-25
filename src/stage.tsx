@@ -36,7 +36,7 @@ export function Stage({ game, copy }: { game: Game; copy: Copy }) {
       game.advance((now - last) / 1000);
       last = now;
       ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
-      if (hovered && !game.world.chain.includes(hovered)) hovered = null;
+      if (hovered && ![...game.world.chain, ...game.world.rival].includes(hovered)) hovered = null;
       draw(ctx, game, words.current, hovered);
       frame = requestAnimationFrame(paint);
     };

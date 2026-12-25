@@ -14,6 +14,8 @@ const HAND = 900; // stiffness of the pull between the pointer and a block
 const LINK = 5000; // stiffness of the newest link. Older ones are thicker
 const WEIGHT = 2 * GRAVITY;
 const BEND = 260; // how much the chain resists folding over itself
+const APART = 3600; // how firmly two branches are kept side by side
+const FORK_GAP = 60; // the links of a fork hang lower, to leave room to spread out
 const CAP = 18; // blocks simulated. Older ones are off the top of the screen.
 
 type Point = { x: number; y: number; px: number; py: number; vx: number; vy: number };
@@ -43,6 +45,18 @@ export function setLink(body: Body, confirmations: number, final: boolean) {
 const point = (x: number, y: number): Point => ({ x, y, px: x, py: y, vx: 0, vy: 0 });
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
+function reeledIn(id: number, x: number, y: number, above: Body): Body {
+  return {
+    id,
+    top: point(x, y - HEIGHT / 2),
+    bottom: point(x, y + HEIGHT / 2),
+    rest: Math.hypot(x - above.bottom.x, y - HEIGHT / 2 - above.bottom.y),
+    tension: 0,
+    strength: Infinity,
+    stiffness: LINK,
+  };
+}
+
 /** Moves two points towards `rest` apart, and returns the force that took. */
 function hold(a: Point | null, b: Point, ax: number, ay: number, rest: number, stiffness: number, h: number): number {
   const dx = b.x - ax;
@@ -62,6 +76,13 @@ export class World {
   chain: Body[] = [];
   /** Pieces that came off. They fall, unless one is still in your hand. */
   loose: Body[][] = [];
+  /** The second branch. It hangs from `parent`, a block on the chain, and is empty when there is no fork. */
+  rival: Body[] = [];
+  parent: Body | null = null;
+  /** Which side the second branch is on: 1 is right, -1 is left. The chain's own branch takes the other. */
+  side = 1;
+  /** How far each branch moves out from the middle. */
+  spread = 103;
   anchor = { x: 0, y: 0 };
   end = { x: 0, y: 0 };
   floor = 0;
@@ -96,24 +117,55 @@ export class World {
   /** Adds a block below the last one. It appears at (x, y) and is reeled in. */
   add(id: number, x: number, y: number) {
     const last = this.chain.at(-1)!;
-    const body: Body = {
-      id,
-      top: point(x, y - HEIGHT / 2),
-      bottom: point(x, y + HEIGHT / 2),
-      rest: Math.hypot(x - last.bottom.x, y - HEIGHT / 2 - last.bottom.y),
-      tension: 0,
-      strength: Infinity,
-      stiffness: LINK,
-    };
-    this.chain.push(body);
+    this.chain.push(reeledIn(id, x, y, last));
     if (this.chain.length > CAP) {
       const old = this.chain.shift()!;
       this.anchor = { x: old.bottom.x, y: old.bottom.y };
     }
   }
 
+  /** Adds a block to the second branch. The first one starts the fork, next to the newest block. */
+  addRival(id: number, x: number, y: number) {
+    if (!this.rival.length) this.parent = this.chain.at(-2)!;
+    this.rival.push(reeledIn(id, x, y, this.rival.at(-1) ?? this.parent!));
+  }
+
+  /** The second branch is now the chain, and what was the chain there is now the second branch. */
+  swap() {
+    if (!this.parent) return;
+    const old = this.chain.splice(this.chain.indexOf(this.parent) + 1);
+    this.chain.push(...this.rival);
+    this.rival = old;
+    this.side = -this.side;
+    if (!old.length) this.parent = null;
+  }
+
+  /** Lets go of the second branch. */
+  dropRival() {
+    if (this.rival.length) this.loose.push(this.rival);
+    this.rival = [];
+    this.parent = null;
+  }
+
+  /** Takes a block off, with everything that hangs from it. */
+  cut(body: Body): Body[] {
+    const strand = this.rival.includes(body) ? this.rival : this.chain;
+    const pieces = strand.splice(strand.indexOf(body));
+    body.tension = 0;
+    this.loose.push(pieces);
+    if (!this.rival.length || !this.chain.includes(this.parent!)) this.dropRival();
+    return pieces;
+  }
+
+  /** From a block up to the top: every link that carries its weight. */
+  above(body: Body): Body[] {
+    const onRival = this.rival.indexOf(body);
+    if (onRival < 0) return this.chain.slice(0, this.chain.indexOf(body) + 1).reverse();
+    return [...this.rival.slice(0, onRival + 1).reverse(), ...this.above(this.parent!)];
+  }
+
   bodyAt(x: number, y: number, halfWidth: number, slop: number): { body: Body; along: number } | null {
-    for (const body of [...this.loose.flat(), ...this.chain]) {
+    for (const body of [...this.loose.flat(), ...this.chain, ...this.rival]) {
       const ux = (body.bottom.x - body.top.x) / HEIGHT;
       const uy = (body.bottom.y - body.top.y) / HEIGHT;
       const rx = x - body.top.x;
@@ -137,8 +189,12 @@ export class World {
   step(dt: number) {
     const ease = (rate: number) => 1 - Math.exp(-dt * rate);
     this.anchor.x += (this.end.x - this.anchor.x) * ease(4);
-    this.anchor.y += (this.end.y - this.chain.length * PITCH - this.anchor.y) * ease(4);
-    for (const body of this.chain) body.rest += (GAP - body.rest) * ease(6);
+    this.anchor.y += (this.end.y - this.chain.length * PITCH - (this.parent ? FORK_GAP - GAP : 0) - this.anchor.y) * ease(4);
+    const spreading = [this.#ownBranch()[0], this.rival[0]];
+    const forked = Math.hypot(this.spread, FORK_GAP);
+    for (const body of [...this.chain, ...this.rival]) {
+      body.rest += ((spreading.includes(body) ? forked : GAP) - body.rest) * ease(6);
+    }
 
     const h = dt / SUBSTEPS;
     for (let i = 0; i < SUBSTEPS; i++) this.#substep(h);
@@ -158,9 +214,10 @@ export class World {
       p.y += p.vy * h;
     }
 
-    for (const strand of [this.chain, ...this.loose]) {
+    for (const strand of this.#strands()) {
       strand.forEach((body, i) => {
-        const above = strand[i - 1]?.bottom ?? null;
+        const over = strand[i - 1] ?? (strand === this.rival ? this.parent : null);
+        const above = over?.bottom ?? null;
         const from = above ?? (strand === this.chain ? this.anchor : null);
         if (from) {
           const length = Math.hypot(body.top.x - from.x, body.top.y - from.y);
@@ -172,13 +229,15 @@ export class World {
         hold(body.top, body.bottom, body.top.x, body.top.y, HEIGHT, Infinity, h);
 
         // Keep the far ends of two neighbours apart, so that a whipping chain doesn't end up in a heap.
-        const before = strand[i - 1]?.top;
+        const before = over?.top;
         const straight = 2 * HEIGHT + GAP;
         if (before && Math.hypot(body.bottom.x - before.x, body.bottom.y - before.y) < straight * 0.94) {
           hold(before, body.bottom, before.x, before.y, straight, BEND, h);
         }
       });
     }
+
+    this.#spread(h);
 
     const g = this.grab;
     if (g) {
@@ -208,23 +267,45 @@ export class World {
     }
   }
 
+  /** The part of the chain that the second branch competes with. */
+  #ownBranch() {
+    return this.parent ? this.chain.slice(this.chain.indexOf(this.parent) + 1) : [];
+  }
+
+  /**
+   * Pushes the two branches to either side of the block they grow from. That block is pushed back just as hard, so
+   * the fork doesn't drag the whole chain sideways. The push is where the link is, at the top of each branch, so
+   * the blocks still hang upright. A branch in your hand goes where you pull it.
+   */
+  #spread(h: number) {
+    if (!this.parent) return;
+    const from = this.parent.bottom;
+    for (const [branch, side] of [[this.#ownBranch(), -this.side], [this.rival, this.side]] as const) {
+      const first = branch[0]?.top;
+      if (!first || (this.grab && branch.includes(this.grab.body))) continue;
+      const push = (from.x + side * this.spread - first.x) / (2 + 1 / (APART * h * h));
+      first.x += push;
+      from.x -= push;
+    }
+  }
+
+  #strands = () => [this.chain, this.rival, ...this.loose];
+
   /** Links only break while you pull. Otherwise a block that swings hard could fall off by itself. */
   #snap(held: Body) {
-    for (let i = this.chain.indexOf(held); i > 0; i--) {
-      const body = this.chain[i]!;
-      if (body.tension <= body.strength) continue;
-      const pieces = this.chain.splice(i);
+    if (!this.chain.includes(held) && !this.rival.includes(held)) return;
+    for (const body of this.above(held)) {
+      if (body === this.chain[0] || body.tension <= body.strength) continue;
+      const pieces = this.cut(body);
       // The rest jumps up when the weight is gone. Take the edge off that.
       for (const { top, bottom } of this.chain) for (const p of [top, bottom]) p.vy *= 0.35;
-      body.tension = 0;
-      this.loose.push(pieces);
       this.onSnap(pieces);
       return;
     }
   }
 
   *#points() {
-    for (const strand of [this.chain, ...this.loose]) {
+    for (const strand of this.#strands()) {
       for (const body of strand) {
         yield body.top;
         yield body.bottom;

@@ -4,8 +4,10 @@ import {
   breakOff,
   confirmations,
   createChain,
+  fork,
   isFinal,
   mine,
+  mineRival,
   pay,
   type Chain,
 } from "./chain.ts";
@@ -14,6 +16,8 @@ import { HEIGHT, PITCH, World, setLink, type Body } from "./physics.ts";
 export const BLOCK_WIDTH = 196;
 const SECONDS_PER_BLOCK = 2.8;
 const STEP = 1 / 60;
+/** How likely a miner is to know about a payment while there are two branches. */
+const HEARD = 0.6;
 
 /** A payment on screen: a coin that follows its place in a block or in the waiting line. */
 export type Coin = { x: number; y: number; vx: number; vy: number; free: number; docked: boolean };
@@ -23,7 +27,7 @@ export type Sound = "attach" | "snap" | "coin";
 export type View = {
   balance: number;
   counted: number;
-  /** Most blocks pulled off at once. */
+  /** Most blocks the chain has lost at once. */
   deepest: number;
   yours: { state: "none" | "waiting" | "mined" | "final"; confirmations: number };
   /** Counts up with every break, so that a repeat of the same break is still announced. */
@@ -47,11 +51,13 @@ export class Game {
   pool = { x: 0, y: 0 };
   onSound: (sound: Sound) => void = () => {};
   #listeners = new Set<() => void>();
+  #poolY = 0;
   #random: () => number;
   #sinceBlock = 0;
   #sincePayment = 0;
   #rush: number[] = [];
   #carry = 0;
+  #wide = true;
   #yours: number | null = null;
 
   constructor(random: () => number = Math.random) {
@@ -62,7 +68,7 @@ export class Game {
       if (i % 2) this.chain = pay(this.chain, this.#amount());
       this.chain = mine(this.chain);
     }
-    this.world.onSnap = (pieces) => this.#snapped(pieces);
+    this.world.onSnap = (pieces) => this.#snapped(pieces[0]!);
   }
 
   layout(width: number, height: number) {
@@ -71,7 +77,10 @@ export class Game {
     const y = wide ? height * 0.7 : height * 0.68;
     const first = this.world.chain.length === 0;
     this.world.place(x, y, height);
+    this.world.spread = Math.min(103, (width - BLOCK_WIDTH) / 2 - 4);
     this.pool = wide ? { x: x + BLOCK_WIDTH / 2 + 95, y: y + 40 } : { x: width / 2, y: height - 38 };
+    this.#poolY = this.pool.y;
+    this.#wide = wide;
     if (first) {
       this.world.fill(this.chain.blocks.map((b) => b.id));
       this.#relink();
@@ -96,11 +105,19 @@ export class Game {
     const loose = this.chain.blocks.filter((b) => !isFinal(this.chain, b.id));
     const block = loose.at(-Math.min(most, loose.length));
     if (!block) return;
-    const index = this.world.chain.findIndex((b) => b.id === block.id);
-    const pieces = this.world.chain.splice(index);
-    for (const p of [pieces[0]!.top, pieces[0]!.bottom]) p.vx += 240;
-    this.world.loose.push(pieces);
-    this.#snapped(pieces);
+    const body = this.world.chain.find((b) => b.id === block.id)!;
+    this.world.cut(body);
+    for (const p of [body.top, body.bottom]) p.vx += 240;
+    this.#snapped(body);
+  }
+
+  /** Someone else finds a block at the same height as the newest one. From then on two branches compete. */
+  fork() {
+    const next = fork(this.chain, this.#heard);
+    if (next === this.chain) return;
+    this.#sinceBlock = 0;
+    this.#hangUp(this.chain.nextId, true);
+    this.#become(next);
   }
 
   grab(x: number, y: number, slop: number) {
@@ -117,10 +134,14 @@ export class Game {
 
   /** The block under the pointer or in your hand: how deep it is, and how close its link is to breaking. */
   strain(body: Body): { confirmations: number; final: boolean; amount: number } {
-    const index = this.world.chain.indexOf(body);
-    let amount = 0;
-    for (let i = index; i > 0; i--) amount = Math.max(amount, this.world.chain[i]!.tension / this.world.chain[i]!.strength);
-    return { confirmations: confirmations(this.chain, body.id), final: isFinal(this.chain, body.id), amount };
+    const amount = Math.max(0, ...this.world.above(body).slice(0, -1).map((b) => b.tension / b.strength));
+    return { confirmations: this.depth(body), final: isFinal(this.chain, body.id), amount };
+  }
+
+  /** Confirmations, counted on the branch the block is on. */
+  depth(body: Body) {
+    const index = this.world.rival.indexOf(body);
+    return index < 0 ? confirmations(this.chain, body.id) : this.world.rival.length - index;
   }
 
   // ---------------------------------------------------------------- time passing
@@ -136,10 +157,13 @@ export class Game {
   #tick() {
     this.world.step(STEP);
     this.#moveCoins(STEP);
+    // Two branches need the room next to the chain, so the waiting line moves down a little.
+    const poolY = this.#poolY + (this.#wide && this.world.parent ? 62 : 0);
+    this.pool.y += (poolY - this.pool.y) * (1 - Math.exp(-STEP * 5));
 
     // The network waits politely while you are pulling.
-    const pulling = this.world.grab && this.world.chain.includes(this.world.grab.body);
-    if (pulling) return;
+    const held = this.world.grab?.body;
+    if (held && (this.world.chain.includes(held) || this.world.rival.includes(held))) return;
 
     if (this.#rush.length) {
       this.#rush[0]! -= STEP;
@@ -158,36 +182,63 @@ export class Game {
 
   #newBlock() {
     this.#sinceBlock = 0;
-    this.chain = mine(this.chain);
-    const block = this.chain.blocks.at(-1)!;
-    const last = this.world.chain.at(-1)!.bottom;
-    const fromSide = this.pool.x > last.x + 40;
-    this.world.add(block.id, last.x + (fromSide ? 190 : 0), last.y + (fromSide ? 90 : PITCH + 60));
-    for (const p of block.payments) this.coins.get(p.id)!.docked = false;
-    this.#relink();
-    this.onSound("attach");
-    this.#publish();
+    const onRival = this.chain.rival.length > 0 && this.#random() < 0.5;
+    this.#hangUp(this.chain.nextId, onRival);
+    this.#become(onRival ? mineRival(this.chain, this.#heard) : mine(this.chain));
   }
 
-  #snapped(pieces: Body[]) {
-    const lost = pieces.length;
-    this.chain = breakOff(this.chain, pieces[0]!.id);
-    for (const p of this.chain.waiting) {
+  /** Puts a new block on screen, at the end of one of the branches. */
+  #hangUp(id: number, onRival: boolean) {
+    const { chain, rival, parent } = this.world;
+    const last = (onRival ? (rival.at(-1) ?? parent ?? chain.at(-2)!) : chain.at(-1)!).bottom;
+    const fromSide = this.pool.x > last.x + 40;
+    const x = last.x + (fromSide ? 190 : 0);
+    const y = last.y + (fromSide ? 90 : PITCH + 60);
+    if (onRival) this.world.addRival(id, x, y);
+    else this.world.add(id, x, y);
+    this.onSound("attach");
+  }
+
+  /** `body` has just come off, with everything below it. */
+  #snapped(body: Body) {
+    const before = this.chain;
+    const next = breakOff(before, body.id);
+    const newest = next.blocks.at(-1)!.id;
+    if (before.rival.some((b) => b.id === newest)) this.#rush = [];
+    else if (before.blocks.some((b) => b.id === body.id)) {
+      // The branch that wins is longer than the one it replaces, and it already exists. So it arrives quickly.
+      this.#rush = [0.9, ...Array<number>(before.blocks.length - next.blocks.length).fill(0.34)];
+    }
+    this.#sinceBlock = 0;
+    this.onSound("snap");
+    this.#become(next);
+  }
+
+  /** Moves on to the next state of the chain, and makes the blocks and coins on screen follow. */
+  #become(next: Chain) {
+    const before = this.chain;
+    this.chain = next;
+    if (this.world.rival.some((b) => b.id === next.blocks.at(-1)!.id)) this.world.swap();
+    if (!next.rival.length) this.world.dropRival();
+    this.#relink();
+
+    const had = new Set(before.blocks.map((b) => b.id));
+    for (const block of next.blocks) {
+      if (!had.has(block.id)) for (const p of block.payments) this.coins.get(p.id)!.docked = false;
+    }
+    for (const p of next.waiting) {
       const coin = this.coins.get(p.id);
       if (!coin?.docked) continue;
       Object.assign(coin, { docked: false, free: 0.45, vx: (this.#random() - 0.35) * 700, vy: -350 - this.#random() * 350 });
     }
-    // The branch that wins is longer than the one it replaces, and it already exists. So it arrives quickly.
-    this.#rush = [0.9, ...Array<number>(lost).fill(0.34)];
-    this.#sinceBlock = 0;
-    this.#relink();
-    this.view = {
-      ...this.view,
-      deepest: Math.max(this.view.deepest, lost),
-      breaks: this.view.breaks + 1,
-      lastBreak: lost,
-    };
-    this.onSound("snap");
+
+    // Blocks below the first one were dropped for being old, not lost.
+    const has = new Set(next.blocks.map((b) => b.id));
+    const lost = before.blocks.filter((b) => b.height >= next.blocks[0]!.height && !has.has(b.id)).length;
+    if (lost) {
+      const { deepest, breaks } = this.view;
+      this.view = { ...this.view, deepest: Math.max(deepest, lost), breaks: breaks + 1, lastBreak: lost };
+    }
     this.#publish();
   }
 
@@ -195,6 +246,7 @@ export class Game {
     for (const body of this.world.chain) {
       setLink(body, Math.min(FINAL, confirmations(this.chain, body.id)), isFinal(this.chain, body.id));
     }
+    for (const body of this.world.rival) setLink(body, Math.min(FINAL, this.depth(body)), false);
   }
 
   // ---------------------------------------------------------------- coins
@@ -271,6 +323,7 @@ export class Game {
     for (const listener of this.#listeners) listener();
   }
 
+  #heard = () => this.#random() < HEARD;
   #amount = () => 1 + Math.floor(this.#random() * 9);
 }
 
